@@ -114,14 +114,18 @@ COS_PUBLIC_BASE_URL = os.environ.get('COS_PUBLIC_BASE_URL') or (
     f'https://{COS_BUCKET}.cos.{COS_REGION}.myqcloud.com')
 
 MOBILE_EMAIL_ENABLED = os.environ.get('MOBILE_EMAIL_ENABLED') == '1'
-EMAIL_HOST = os.environ.get('LIBRARY_SMTP_HOST', 'localhost')
-EMAIL_PORT = int(os.environ.get('LIBRARY_SMTP_PORT', '587'))
-EMAIL_HOST_USER = os.environ.get('LIBRARY_SMTP_USER', '')
-EMAIL_HOST_PASSWORD = os.environ.get('LIBRARY_SMTP_PASSWORD', '')
-EMAIL_USE_SSL = os.environ.get('LIBRARY_SMTP_SSL') == '1'
-EMAIL_USE_TLS = not EMAIL_USE_SSL
-EMAIL_TIMEOUT = 8
-DEFAULT_FROM_EMAIL = os.environ.get('LIBRARY_EMAIL_FROM', 'accounts@wuminglib.site')
+TENCENT_SES_SECRET_ID = os.environ.get('LIBRARY_TENCENT_SES_SECRET_ID', '').strip()
+TENCENT_SES_SECRET_KEY = os.environ.get('LIBRARY_TENCENT_SES_SECRET_KEY', '').strip()
+TENCENT_SES_REGION = os.environ.get('LIBRARY_TENCENT_SES_REGION', '').strip()
+TENCENT_SES_TEMPLATE_ID = os.environ.get('LIBRARY_TENCENT_SES_TEMPLATE_ID', '').strip()
+DEFAULT_FROM_EMAIL = os.environ.get('LIBRARY_EMAIL_FROM', '').strip()
+LOGGING = {
+    'version': 1, 'disable_existing_loggers': False,
+    'handlers': {'account_email_console': {'class': 'logging.StreamHandler'}},
+    'loggers': {'catalog.account_email': {
+        'handlers': ['account_email_console'], 'level': 'INFO', 'propagate': False,
+    }},
+}
 
 APPLE_CLIENT_ID = os.environ.get('LIBRARY_APPLE_CLIENT_ID', 'site.wuminglib.mylibrary')
 APPLE_TEAM_ID = os.environ.get('LIBRARY_APPLE_TEAM_ID', '')

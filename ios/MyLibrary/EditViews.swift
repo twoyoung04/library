@@ -30,11 +30,11 @@ struct DraftFields: View {
                     TextField("未填写", text: $draft.coverUrl)
                         .keyboardType(.URL).textInputAutocapitalization(.never).accessibilityLabel("封面链接")
                 }
-                LabeledContent("标签") { TextField("用逗号分隔", text: $draft.tags).accessibilityLabel("标签") }
+                LibraryChoiceRow(kind: .tags, value: $draft.tags)
             }
         }
         if showCopyFields { Section("我的藏书") {
-            LabeledContent("存放位置") { TextField("未填写", text: $draft.location).accessibilityLabel("存放位置") }
+            LibraryChoiceRow(kind: .location, value: $draft.location)
             Picker("阅读状态", selection: $draft.status) {
                 ForEach(CopyInfo.readingStates, id: \.0) { value, title in
                     Text(title).tag(value)
@@ -49,6 +49,166 @@ struct DraftFields: View {
                     .lineLimit(2...5).accessibilityLabel("备注")
             }
         } }
+    }
+}
+
+enum LibraryChoiceKind {
+    case tags, location
+
+    var label: String { self == .tags ? "标签" : "存放位置" }
+    var name: String { self == .tags ? "标签" : "位置" }
+    var limit: Int { self == .tags ? 80 : 120 }
+}
+
+struct LibraryChoiceRow: View {
+    let kind: LibraryChoiceKind
+    @Binding var value: String
+    @State private var showingChoices = false
+
+    var body: some View {
+        Button {
+            showingChoices = true
+        } label: {
+            LabeledContent(kind.label) {
+                HStack(spacing: 8) {
+                    Text(value.isEmpty ? "未设置" : value)
+                        .multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.secondary)
+            }
+            .foregroundStyle(.primary)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(kind.label)
+        .accessibilityValue(value.isEmpty ? "未设置" : value)
+        .sheet(isPresented: $showingChoices) {
+            LibraryChoiceSheet(kind: kind, initialValue: value) { value = $0 }
+                .presentationDetents([.large])
+        }
+    }
+}
+
+private struct LibraryChoiceSheet: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let kind: LibraryChoiceKind
+    let onChoose: (String) -> Void
+    @State private var selected: [String]
+    @State private var query = ""
+
+    init(kind: LibraryChoiceKind, initialValue: String, onChoose: @escaping (String) -> Void) {
+        self.kind = kind
+        self.onChoose = onChoose
+        _selected = State(initialValue: kind == .tags
+            ? BookDraft.tagNames(in: initialValue)
+            : (initialValue.isEmpty ? [] : [initialValue]))
+    }
+
+    private var options: [String] {
+        let saved = kind == .tags ? store.tags.map(\.name) : store.locations
+        return Set(saved + selected).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var nameError: String? {
+        if searchTerm.unicodeScalars.count > kind.limit { return "名称最多 \(kind.limit) 字。" }
+        if kind == .tags, searchTerm.rangeOfCharacter(from: BookDraft.tagSeparators) != nil {
+            return "标签名称不能包含逗号、顿号或换行。"
+        }
+        return nil
+    }
+
+    var body: some View {
+        let all = options
+        let recent = (kind == .tags ? store.recentTags : store.recentLocations).filter { all.contains($0) }
+        NavigationStack {
+            List {
+                TextField("搜索或输入新\(kind.name)名称", text: $query)
+                    .accessibilityLabel("搜索或输入新\(kind.name)名称")
+                    .autocorrectionDisabled()
+
+                if kind == .tags, !selected.isEmpty {
+                    Section("已选标签") {
+                        Text(selected.joined(separator: BookDraft.tagSeparator))
+                    }
+                }
+
+                if searchTerm.isEmpty {
+                    if kind == .location {
+                        choice("未设置", isSelected: selected.isEmpty) { finish("") }
+                    }
+                    if !recent.isEmpty {
+                        Section("最近使用") { choices(recent) }
+                    }
+                    let remaining = all.filter { !recent.contains($0) }
+                    if !remaining.isEmpty {
+                        Section(recent.isEmpty ? "全部\(kind.name)" : "其他\(kind.name)") { choices(remaining) }
+                    }
+                } else {
+                    choices(all.filter {
+                        $0.localizedStandardContains(searchTerm)
+                            || $0.trimmingCharacters(in: .whitespacesAndNewlines) == searchTerm
+                    })
+                    if !all.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines) == searchTerm }) {
+                        if let nameError {
+                            Text(nameError).foregroundStyle(.secondary)
+                        } else {
+                            Button { select(searchTerm); query = "" } label: {
+                                Label("新建\(kind.name)「\(searchTerm)」", systemImage: "plus")
+                            }
+                        }
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("选择\(kind.label)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: "xmark") { dismiss() } }
+                if kind == .tags {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成", systemImage: "checkmark") { finish(selected.joined(separator: BookDraft.tagSeparator)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private func choices(_ names: [String]) -> some View {
+        ForEach(names, id: \.self) { name in
+            choice(name, isSelected: selected.contains(name)) { select(name) }
+        }
+    }
+
+    private func choice(_ name: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(name).foregroundStyle(.primary)
+                Spacer()
+                if isSelected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func select(_ name: String) {
+        if kind == .location {
+            finish(name)
+        } else if let index = selected.firstIndex(of: name) {
+            selected.remove(at: index)
+        } else {
+            selected.append(name)
+        }
+    }
+
+    private func finish(_ value: String) {
+        onChoose(value)
+        dismiss()
     }
 }
 
@@ -100,9 +260,9 @@ struct EditBookSheet: View {
             .navigationTitle("编辑图书")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(saving) }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: "xmark") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("保存", systemImage: "checkmark") {
                         Task {
                             saving = true; defer { saving = false }
                             do { try store.updateBook(book.id, draft: draft); dismiss() }
@@ -148,7 +308,7 @@ struct EditCopyForm: View {
         .navigationBarBackButtonHidden(saving || deleting)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
+                Button("保存", systemImage: "checkmark") {
                     Task {
                         saving = true; defer { saving = false }
                         do {

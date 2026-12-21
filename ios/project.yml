@@ -1,26 +1,72 @@
 name: MyLibrary
 options:
-  bundleIdPrefix: com.personal.library
+  bundleIdPrefix: site.wuminglib
   deploymentTarget:
     iOS: '17.0'
 settings:
   base:
     SWIFT_VERSION: '5.9'
-    TARGETED_DEVICE_FAMILY: '1'
-    DEVELOPMENT_TEAM: ''
+    TARGETED_DEVICE_FAMILY: '1,2'
+    DEVELOPMENT_TEAM: 'NY654VD7K2'
+    MARKETING_VERSION: '1.0.0'
+    CURRENT_PROJECT_VERSION: '1'
+    DEVELOPMENT_LANGUAGE: zh-Hans
 targets:
   MyLibrary:
     type: application
     platform: iOS
     sources:
       - path: MyLibrary
+        excludes:
+          - Info.plist
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.personal.library.MyLibrary
+        PRODUCT_BUNDLE_IDENTIFIER: site.wuminglib.mylibrary
+        CURRENT_PROJECT_VERSION: '2'
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
+        TARGETED_DEVICE_FAMILY: '1,2'
         GENERATE_INFOPLIST_FILE: YES
+        APP_STORE_ID: '6837069994'
+        INFOPLIST_FILE: MyLibrary/Info.plist
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 我的藏书
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_CFBundleDisplayName: 书隅
         INFOPLIST_KEY_NSCameraUsageDescription: 用于扫描图书 ISBN 条码
         INFOPLIST_KEY_NSPhotoLibraryUsageDescription: 用于识别照片中的 ISBN
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: MyLibrary/MyLibrary.entitlements
+  MyLibraryTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MyLibraryTests
+    dependencies:
+      - target: MyLibrary
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: site.wuminglib.mylibrary.tests
+  MyLibraryUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MyLibraryUITests
+    dependencies:
+      - target: MyLibrary
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: site.wuminglib.mylibrary.uitests
+schemes:
+  MyLibrary:
+    build:
+      targets:
+        MyLibrary: all
+        MyLibraryTests: [test]
+        MyLibraryUITests: [test]
+    test:
+      targets:
+        - MyLibraryTests
+        - MyLibraryUITests

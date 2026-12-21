@@ -24,7 +24,7 @@ private struct LibrarySnapshot: Codable {
 }
 
 private struct LibraryOperation: Codable, Identifiable {
-    enum Kind: String, Codable { case add, editBook, editCopy, deleteCopy }
+    enum Kind: String, Codable { case add, editBook, enrichBook, editCopy, deleteCopy }
     let id: UUID
     let kind: Kind
     let target: Int
@@ -101,11 +101,12 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var storageError: String?
     @Published private(set) var syncIssue: SyncIssue?
     @Published private(set) var syncPaused = false
+    @Published private(set) var lastSynced: Date?
     @Published private(set) var total = 0
-    @Published var search = "" { didSet { showLibrary() } }
-    @Published var tagId: Int? { didSet { showLibrary() } }
-    @Published var location = "" { didSet { showLibrary() } }
-    @Published var sort = "added_desc" { didSet { showLibrary() } }
+    @Published var search = "" { didSet { if !resettingFilters { showLibrary() } } }
+    @Published var tagId: Int? { didSet { if !resettingFilters { showLibrary() } } }
+    @Published var location = "" { didSet { if !resettingFilters { showLibrary() } } }
+    @Published var sort = "added_desc" { didSet { if !resettingFilters { showLibrary() } } }
 
     private var token: String?
     private var library = LibrarySnapshot()
@@ -116,20 +117,24 @@ final class LibraryStore: ObservableObject {
     private var forceOperation: UUID?
     private let storageDirectory: URL?
     private let defaults: UserDefaults
+    private let session: URLSession
+    private var resettingFilters = false
 
     var signedIn: Bool { !username.isEmpty }
     var needsLogin: Bool { signedIn && token == nil }
     var localCount: Int { library.entries.count }
-    private var client: APIClient { APIClient(server: ServerConfig.defaultURL, token: token) }
+    private var client: APIClient { APIClient(server: ServerConfig.defaultURL, token: token, session: session) }
 
-    init(storageDirectory: URL? = nil, defaults: UserDefaults = .standard) {
+    init(storageDirectory: URL? = nil, defaults: UserDefaults = .standard, session: URLSession = .shared) {
         self.storageDirectory = storageDirectory
         self.defaults = defaults
+        self.session = session
         if let account = defaults.string(forKey: "librarySyncAccount") {
             username = account
             token = TokenStore.read()
             scope = Self.accountScope(account)
             syncPaused = defaults.bool(forKey: scope + "-paused")
+            lastSynced = defaults.object(forKey: scope + "-last-sync") as? Date
         }
         do { library = try read(scope) }
         catch { storageReady = false; storageError = LocalLibraryError.storage.localizedDescription }
@@ -148,7 +153,10 @@ final class LibraryStore: ObservableObject {
     }
 
     private func read(_ scope: String) throws -> LibrarySnapshot {
-        let url = try file(scope)
+        try Self.readSnapshot(at: file(scope))
+    }
+
+    private nonisolated static func readSnapshot(at url: URL) throws -> LibrarySnapshot {
         guard FileManager.default.fileExists(atPath: url.path) else { return LibrarySnapshot() }
         return try JSONDecoder().decode(LibrarySnapshot.self, from: Data(contentsOf: url))
     }
@@ -167,71 +175,166 @@ final class LibraryStore: ObservableObject {
         showLibrary()
     }
 
-    func login(username: String, password: String, importLocal: Bool = false) async throws {
+    struct PendingLogin {
+        let response: LoginResponse
+        fileprivate let generation: UUID
+    }
+
+    func authenticate(path: String, credentials: Encodable, reauthenticate: Bool) async throws -> PendingLogin {
+        if signedIn && !reauthenticate {
+            throw LocalLibraryError.invalid("当前已有账号登录，请从设置绑定登录方式。")
+        }
         let current = generation
-        let response: LoginResponse = try await APIClient(server: ServerConfig.defaultURL).call(
-            "api/mobile/login/", method: "POST", body: Credentials(username: username, password: password), authorized: false)
-        guard current == generation else { throw LocalLibraryError.accountChanged }
-        let nextScope = Self.accountScope(response.username)
-        var next = try read(nextScope)
-        if defaults.string(forKey: "libraryUsername") == response.username,
-           let data = defaults.data(forKey: "libraryPending"),
-           let old = try? JSONDecoder().decode([BookDraft].self, from: data) {
+        let response: LoginResponse = try await client.call(
+            "api/mobile/" + path, method: "POST", body: credentials, authorized: false)
+        let pending = PendingLogin(response: response, generation: current)
+        guard current == generation else {
+            await cancelLogin(pending)
+            throw LocalLibraryError.accountChanged
+        }
+        if reauthenticate && response.username != username {
+            await cancelLogin(pending)
+            throw LocalLibraryError.invalid("请使用当前书库所属的账号验证。")
+        }
+        return pending
+    }
+
+    func cancelLogin(_ pending: PendingLogin) async {
+        let unused = APIClient(server: ServerConfig.defaultURL, token: pending.response.token, session: session)
+        let _: EmptyResponse? = try? await unused.call("api/mobile/logout/", method: "POST")
+    }
+
+    private nonisolated static func prepareLoginLibrary(accountFile: URL, localFile: URL?, legacyPending: Data?) async throws
+        -> (snapshot: LibrarySnapshot, needsSave: Bool) {
+        var next = try readSnapshot(at: accountFile)
+        var needsSave = !FileManager.default.fileExists(atPath: accountFile.path)
+        if let legacyPending, let old = try? JSONDecoder().decode([BookDraft].self, from: legacyPending) {
             for draft in old where next.transferred.insert(draft.requestId).inserted {
-                try Self.append(draft, to: &next, sync: true)
+                try append(draft, to: &next, sync: true)
+                needsSave = true
             }
         }
-        if importLocal {
-            let local = try read("local")
+        if let localFile {
+            let local = try readSnapshot(at: localFile)
             for entry in local.entries {
                 guard let identifier = local.identifiers[entry.id], next.transferred.insert(identifier).inserted else { continue }
                 var draft = BookDraft(book: entry.edition, copy: entry.copy)
                 draft.requestId = identifier
-                try Self.append(draft, to: &next, sync: true)
+                try append(draft, to: &next, sync: true)
+                needsSave = true
             }
         }
-        try save(next, to: nextScope)
+        return (next, needsSave)
+    }
+
+    func activateLogin(_ pending: PendingLogin, importLocal: Bool, synchronize: Bool = true) async throws {
+        guard pending.generation == generation else { throw LocalLibraryError.accountChanged }
+        let response = pending.response
+        if signedIn && response.username != username {
+            throw LocalLibraryError.accountChanged
+        }
+        if signedIn {
+            // Reauthentication only renews the session. Keep the current library,
+            // pending edits and filters instead of reading and rebuilding them.
+            generation = UUID()
+            syncTask?.cancel()
+            syncTask = nil
+            isLoading = false
+            TokenStore.save(response.token)
+            token = response.token
+            errorMessage = nil
+            if synchronize { requestSync() }
+            return
+        }
+        let nextScope = Self.accountScope(response.username)
+        let legacyPending = defaults.string(forKey: "libraryUsername") == response.username
+            ? defaults.data(forKey: "libraryPending") : nil
+        let prepared = try await Self.prepareLoginLibrary(accountFile: file(nextScope),
+            localFile: importLocal ? file("local") : nil, legacyPending: legacyPending)
+        guard pending.generation == generation else { throw LocalLibraryError.accountChanged }
+        if prepared.needsSave { try save(prepared.snapshot, to: nextScope) }
         generation = UUID()
         syncTask?.cancel()
         syncTask = nil
         isLoading = false
         scope = nextScope
-        library = next
+        library = prepared.snapshot
         storageReady = true
         storageError = nil
         self.username = response.username
         token = response.token
         syncPaused = defaults.bool(forKey: nextScope + "-paused")
+        lastSynced = defaults.object(forKey: nextScope + "-last-sync") as? Date
         TokenStore.save(response.token)
         defaults.set(response.username, forKey: "librarySyncAccount")
         resetFilters()
-        requestSync()
+        if synchronize { requestSync() }
+    }
+
+    func accountRequest<T: Decodable & Sendable>(_ path: String, method: String = "GET",
+                                              body: Encodable? = nil, authorized: Bool = false) async throws -> T {
+        try await client.call("api/mobile/account/" + path, method: method, body: body, authorized: authorized)
+    }
+
+    func deleteAccount() async throws {
+        let deletedScope = scope
+        let deletedUsername = username
+        let current = generation
+        let _: EmptyResponse = try await accountRequest("delete/", method: "DELETE",
+                                                        body: ["confirm": true], authorized: true)
+        guard current == generation else { throw LocalLibraryError.accountChanged }
+        switchToLocal()
+        defaults.removeObject(forKey: deletedScope + "-paused")
+        defaults.removeObject(forKey: deletedScope + "-last-sync")
+        defaults.removeObject(forKey: deletedScope + "-recent-tags")
+        defaults.removeObject(forKey: deletedScope + "-recent-locations")
+        defaults.removeObject(forKey: deletedScope + "-recent-searches")
+        if defaults.string(forKey: "libraryUsername") == deletedUsername {
+            defaults.removeObject(forKey: "libraryUsername")
+            defaults.removeObject(forKey: "libraryPending")
+        }
+        do {
+            let snapshot = try file(deletedScope)
+            if FileManager.default.fileExists(atPath: snapshot.path) {
+                try FileManager.default.removeItem(at: snapshot)
+            }
+        } catch {
+            throw LocalLibraryError.invalid("云端账号已注销，但本机缓存未能清理。")
+        }
     }
 
     func logout() {
+        let previous = client
+        switchToLocal()
+        Task { let _: EmptyResponse? = try? await previous.call("api/mobile/logout/", method: "POST") }
+    }
+
+    private func switchToLocal() {
+        generation = UUID()
+        syncTask?.cancel()
+        syncTask = nil
+        isLoading = false
+        token = nil
+        TokenStore.save(nil)
+        defaults.removeObject(forKey: "librarySyncAccount")
+        username = ""
+        syncPaused = false
+        lastSynced = nil
+        scope = "local"
         do {
-            let next = try read("local")
-            let previous = client
-            generation = UUID()
-            syncTask?.cancel()
-            syncTask = nil
-            isLoading = false
-            token = nil
-            TokenStore.save(nil)
-            defaults.removeObject(forKey: "librarySyncAccount")
-            username = ""
-            syncPaused = false
-            scope = "local"
-            library = next
+            library = try read("local")
             storageReady = true
             storageError = nil
-            errorMessage = nil
-            resetFilters()
-            Task { let _: EmptyResponse? = try? await previous.call("api/mobile/logout/", method: "POST") }
-        } catch { storageError = LocalLibraryError.storage.localizedDescription }
+        } catch {
+            library = LibrarySnapshot()
+            storageReady = false
+            storageError = LocalLibraryError.storage.localizedDescription
+        }
+        resetFilters()
     }
 
     private func resetFilters() {
+        resettingFilters = true
         search = ""
         tagId = nil
         location = ""
@@ -239,6 +342,7 @@ final class LibraryStore: ObservableObject {
         errorMessage = nil
         syncIssue = nil
         forceOperation = nil
+        resettingFilters = false
         showLibrary()
     }
 
@@ -276,6 +380,33 @@ final class LibraryStore: ObservableObject {
         }
     }
 
+    var recentSearches: [String] { defaults.stringArray(forKey: scope + "-recent-searches") ?? [] }
+
+    func rememberSearch() {
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return }
+        objectWillChange.send()
+        let previous = recentSearches.filter { $0.caseInsensitiveCompare(term) != .orderedSame }
+        defaults.set(Array(([term] + previous).prefix(10)), forKey: scope + "-recent-searches")
+    }
+
+    func clearRecentSearches() {
+        objectWillChange.send()
+        defaults.removeObject(forKey: scope + "-recent-searches")
+    }
+
+    var recentTags: [String] { defaults.stringArray(forKey: scope + "-recent-tags") ?? [] }
+    var recentLocations: [String] { defaults.stringArray(forKey: scope + "-recent-locations") ?? [] }
+
+    private func rememberChoices(_ names: [String], key: String) {
+        guard !names.isEmpty else { return }
+        let storageKey = scope + key
+        var seen = Set<String>()
+        let ordered = (names + (defaults.stringArray(forKey: storageKey) ?? []))
+            .filter { seen.insert($0).inserted }
+        defaults.set(Array(ordered.prefix(6)), forKey: storageKey)
+    }
+
     private func resolved(_ id: Int) -> Int { library.remoteIDs[id] ?? id }
 
     func book(_ id: Int) throws -> BookInfo {
@@ -286,14 +417,58 @@ final class LibraryStore: ObservableObject {
         return result
     }
 
+    func copyCount(for isbn: String) -> Int {
+        library.entries.filter { $0.edition.isbn == isbn }.count
+    }
+
     func lookup(_ isbn: String) async throws -> LookupResponse {
         if let item = library.entries.first(where: { $0.edition.isbn == isbn }), !item.edition.title.isEmpty {
             return LookupResponse(existing: true, isbn: isbn, book: try book(item.edition.id), metadata: nil)
         }
-        return try await client.call("api/mobile/metadata/", query: [URLQueryItem(name: "isbn", value: isbn)], authorized: false)
+        let current = generation
+        let response: LookupResponse = try await client.call("api/mobile/metadata/",
+            query: [URLQueryItem(name: "isbn", value: isbn)], authorized: false)
+        guard current == generation else { throw LocalLibraryError.accountChanged }
+        return response
     }
 
-    private static func validate(_ draft: BookDraft) throws -> String? {
+    func createdBook(_ requestID: String) -> BookInfo? {
+        guard let id = library.identifiers.first(where: { $0.value == requestID })?.key,
+              let item = library.entries.first(where: { $0.id == id || $0.id == resolved(id) }) else { return nil }
+        return try? book(item.edition.id)
+    }
+
+    /// Fill missing fields on the saved copy's current edition. A late lookup must never
+    /// recreate an undone copy or overwrite information edited while the request was running.
+    @discardableResult
+    func enrichCreatedCopy(_ requestID: String, isbn: String, metadata: BookMetadata) throws -> BookInfo? {
+        guard let current = createdBook(requestID), current.isbn == isbn else { return nil }
+        var draft = BookDraft(book: current)
+        if draft.coverUrl.isEmpty { draft.coverUrl = current.coverUrl }
+        draft.apply(metadata)
+        if draft.title != current.title || draft.author != current.author || draft.publisher != current.publisher
+            || draft.publishedYear != current.publishedYear || draft.coverUrl != current.coverSourceUrl {
+            _ = try Self.validate(draft)
+            var next = library
+            var edition = current
+            edition.copies = nil
+            edition.title = draft.title
+            edition.author = draft.author
+            edition.publisher = draft.publisher
+            edition.publishedYear = draft.publishedYear
+            if edition.coverSourceUrl != draft.coverUrl { edition.coverUrl = draft.coverUrl }
+            edition.coverSourceUrl = draft.coverUrl
+            for index in next.entries.indices where next.entries[index].edition.id == edition.id {
+                next.entries[index] = BookItem(copy: next.entries[index].copy, edition: edition)
+            }
+            if signedIn { next.operations.append(LibraryOperation(kind: .enrichBook, target: edition.id, draft: draft)) }
+            try commit(next)
+            requestSync()
+        }
+        return createdBook(requestID)
+    }
+
+    private nonisolated static func validate(_ draft: BookDraft) throws -> String? {
         let raw = draft.isbn.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = ISBN.normalize(raw)
         if !raw.isEmpty && normalized == nil { throw LocalLibraryError.invalid("ISBN 格式不正确。") }
@@ -314,25 +489,18 @@ final class LibraryStore: ObservableObject {
            (try? Date.ISO8601FormatStyle(includingFractionalSeconds: false).year().month().day().dateSeparator(.dash).parse(date)) == nil {
             throw LocalLibraryError.invalid("入藏日期请按 YYYY-MM-DD 填写。")
         }
-        if names(draft).contains(where: { $0.count > 80 }) { throw LocalLibraryError.invalid("标签最多 80 字。") }
+        if draft.tagNames.contains(where: { $0.count > 80 }) { throw LocalLibraryError.invalid("标签最多 80 字。") }
         return normalized
     }
 
-    private static func names(_ draft: BookDraft) -> [String] {
-        let names = draft.tags.components(separatedBy: CharacterSet(charactersIn: ",，、\n"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        var seen = Set<String>()
-        return names.filter { seen.insert($0).inserted }
-    }
-
-    private static func bookTags(_ draft: BookDraft, snapshot: inout LibrarySnapshot) -> [TagInfo] {
+    private nonisolated static func bookTags(_ draft: BookDraft, snapshot: inout LibrarySnapshot) -> [TagInfo] {
         let known = snapshot.entries.flatMap { $0.edition.tags }
-        return names(draft).map { name in
+        return draft.tagNames.map { name in
             known.first(where: { $0.name == name }) ?? TagInfo(id: snapshot.allocateID(), name: name)
         }
     }
 
-    private static func append(_ draft: BookDraft, to next: inout LibrarySnapshot, sync: Bool) throws {
+    private nonisolated static func append(_ draft: BookDraft, to next: inout LibrarySnapshot, sync: Bool) throws {
         guard !next.identifiers.values.contains(draft.requestId) else { return }
         let isbn = try validate(draft)
         let id = next.allocateID()
@@ -361,9 +529,12 @@ final class LibraryStore: ObservableObject {
     }
 
     @discardableResult func create(_ draft: BookDraft) throws -> Bool {
+        guard !library.identifiers.values.contains(draft.requestId) else { return false }
         var next = library
         try Self.append(draft, to: &next, sync: signedIn)
         try commit(next)
+        rememberChoices(draft.tagNames, key: "-recent-tags")
+        if !draft.location.isEmpty { rememberChoices([draft.location], key: "-recent-locations") }
         requestSync()
         return true
     }
@@ -432,6 +603,7 @@ final class LibraryStore: ObservableObject {
         }
         if signedIn { next.operations.append(LibraryOperation(kind: .editBook, target: edition.id, draft: draft)) }
         try commit(next)
+        rememberChoices(draft.tagNames, key: "-recent-tags")
         requestSync()
     }
 
@@ -445,6 +617,7 @@ final class LibraryStore: ObservableObject {
         next.entries[index] = BookItem(copy: copy, edition: next.entries[index].edition)
         if signedIn { next.operations.append(LibraryOperation(kind: .editCopy, target: copy.id, draft: draft)) }
         try commit(next)
+        if !draft.location.isEmpty { rememberChoices([draft.location], key: "-recent-locations") }
         requestSync()
         return copy
     }
@@ -463,6 +636,11 @@ final class LibraryStore: ObservableObject {
         await syncTask?.value
     }
 
+    func syncNow() async {
+        requestSync(manually: true)
+        await syncTask?.value
+    }
+
     func setSyncPaused(_ paused: Bool) {
         guard signedIn, paused != syncPaused else { return }
         syncPaused = paused
@@ -477,8 +655,8 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private func requestSync() {
-        guard signedIn, !syncPaused, token != nil, storageReady, syncTask == nil, syncIssue == nil else { return }
+    private func requestSync(manually: Bool = false) {
+        guard signedIn, manually || !syncPaused, token != nil, storageReady, syncTask == nil, syncIssue == nil else { return }
         isLoading = true
         let current = generation
         syncTask = Task { await runSync(current) }
@@ -500,7 +678,7 @@ final class LibraryStore: ObservableObject {
                 try commit(next)
             }
             syncIssue = nil
-            requestSync()
+            requestSync(manually: true)
         } catch { errorMessage = error.localizedDescription }
     }
 
@@ -515,7 +693,8 @@ final class LibraryStore: ObservableObject {
                     try Task.checkCancellation()
                     var remap: CreateResponse?
                     let target = resolved(operation.target)
-                    let versions = operation.kind == .editBook ? library.bookRevisions : library.copyRevisions
+                    let versions = operation.kind == .editBook || operation.kind == .enrichBook
+                        ? library.bookRevisions : library.copyRevisions
                     let expected = forceOperation == operation.id ? nil : versions[target]
                     var newRevision: String?
                     switch operation.kind {
@@ -527,6 +706,18 @@ final class LibraryStore: ObservableObject {
                         guard let draft = operation.draft else { throw LocalLibraryError.storage }
                         let reply: BookResponse = try await transport.call("api/mobile/books/\(target)/edit/",
                             method: "PATCH", body: BookChanges(draft), revision: expected)
+                        newRevision = reply.book.revision
+                    case .enrichBook:
+                        guard let draft = operation.draft else { throw LocalLibraryError.storage }
+                        // The add endpoint may already have found fuller metadata, and another
+                        // device may have edited this book. Only fill blanks in the latest server version.
+                        let current: BookResponse = try await transport.call("api/mobile/books/\(target)/")
+                        var merged = BookDraft(book: current.book)
+                        if merged.coverUrl.isEmpty { merged.coverUrl = current.book.coverUrl }
+                        merged.apply(BookMetadata(title: draft.title, author: draft.author, publisher: draft.publisher,
+                            publishedYear: draft.publishedYear, coverUrl: draft.coverUrl))
+                        let reply: BookResponse = try await transport.call("api/mobile/books/\(target)/edit/",
+                            method: "PATCH", body: BookChanges(merged), revision: current.book.revision)
                         newRevision = reply.book.revision
                     case .editCopy:
                         guard let draft = operation.draft else { throw LocalLibraryError.storage }
@@ -549,7 +740,7 @@ final class LibraryStore: ObservableObject {
                         next.bookRevisions[remap.editionId] = remap.bookRevision
                     }
                     if let newRevision {
-                        if operation.kind == .editBook { next.bookRevisions[target] = newRevision }
+                        if operation.kind == .editBook || operation.kind == .enrichBook { next.bookRevisions[target] = newRevision }
                         else { next.copyRevisions[target] = newRevision }
                     }
                     next.operations.removeFirst()
@@ -576,6 +767,9 @@ final class LibraryStore: ObservableObject {
                     next.copyRevisions[item.id] = item.copy.revision
                 }
                 try commit(next)
+                let completed = Date()
+                lastSynced = completed
+                defaults.set(completed, forKey: scope + "-last-sync")
                 errorMessage = nil
                 return
             }

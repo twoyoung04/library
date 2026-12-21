@@ -1,0 +1,171 @@
+{
+  "entries": [
+    {
+      "copy": {
+        "id": -1,
+        "editionId": -1,
+        "location": "客厅书架 · 第一层",
+        "status": "reading",
+        "acquiredOn": "2026-11-01",
+        "notes": "闲时重读，慢慢品味。",
+        "createdAt": "2026-11-19T09:41:00Z"
+      },
+      "edition": {
+        "id": -1,
+        "isbn": "9787020002207",
+        "title": "红楼梦",
+        "author": "曹雪芹、高鹗",
+        "publisher": "人民文学出版社",
+        "publishedYear": 1996,
+        "coverUrl": "https://cover-1307828558.cos.ap-shanghai.myqcloud.com/covers/b14bd25e49c9690bd739390406c73cbe6fd64b8745d7f6b41c7dda20ce2045b0/41ac1e49efe59c79f23a8e0b1bbbab4b2ac0715649aa3bb2d7c4c3d9a312897e.jpg",
+        "coverSourceUrl": "https://cover-1307828558.cos.ap-shanghai.myqcloud.com/covers/b14bd25e49c9690bd739390406c73cbe6fd64b8745d7f6b41c7dda20ce2045b0/41ac1e49efe59c79f23a8e0b1bbbab4b2ac0715649aa3bb2d7c4c3d9a312897e.jpg",
+        "tags": [
+          {
+            "id": -1,
+            "name": "文学"
+          }
+        ],
+        "copyCount": 1,
+        "updatedAt": "2026-11-19T09:41:00Z",
+        "copies": [
+          {
+            "id": -1,
+            "editionId": -1,
+            "location": "客厅书架 · 第一层",
+            "status": "reading",
+            "acquiredOn": "2026-11-01",
+            "notes": "闲时重读，慢慢品味。",
+            "createdAt": "2026-11-19T09:41:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "copy": {
+        "id": -2,
+        "editionId": -2,
+        "location": "床头书架",
+        "status": "read",
+        "acquiredOn": "2026-11-01",
+        "notes": "",
+        "createdAt": "2026-11-18T09:41:00Z"
+      },
+      "edition": {
+        "id": -2,
+        "isbn": "9787532176038",
+        "title": "新月集",
+        "author": "泰戈尔",
+        "publisher": "上海文艺出版社",
+        "publishedYear": null,
+        "coverUrl": "https://cover-1307828558.cos.ap-shanghai.myqcloud.com/covers/5a6a247c73854a02001f92b04812122296158c44f572d59efbeb7ad9c9c22611/4c755efa971849359a225cbc909c5beb801c1b1422794d83d02a62bd3adbef0d.jpg",
+        "coverSourceUrl": "https://cover-1307828558.cos.ap-shanghai.myqcloud.com/covers/5a6a247c73854a02001f92b04812122296158c44f572d59efbeb7ad9c9c22611/4c755efa971849359a225cbc909c5beb801c1b1422794d83d02a62bd3adbef0d.jpg",
+        "tags": [
+          {
+            "id": -2,
+            "name": "诗歌"
+          }
+        ],
+        "copyCount": 1,
+        "updatedAt": "2026-11-18T09:41:00Z",
+        "copies": [
+          {
+            "id": -2,
+            "editionId": -2,
+            "location": "床头书架",
+            "status": "read",
+            "acquiredOn": "2026-11-01",
+            "notes": "",
+            "createdAt": "2026-11-18T09:41:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "copy": {
+        "id": -3,
+        "editionId": -3,
+        "location": "床头书架",
+        "status": "unread",
+        "acquiredOn": "2026-11-01",
+        "notes": "",
+        "createdAt": "2026-11-17T09:41:00Z"
+      },
+      "edition": {
+        "id": -3,
+        "isbn": "9787532176021",
+        "title": "飞鸟集",
+        "author": "泰戈尔",
+        "publisher": "上海文艺出版社",
+        "publishedYear": null,
+        "coverUrl": "https://img9.doubanio.com/view/subject/l/public/s33727894.jpg",
+        "coverSourceUrl": "https://img9.doubanio.com/view/subject/l/public/s33727894.jpg",
+        "tags": [
+          {
+            "id": -3,
+            "name": "诗歌"
+          }
+        ],
+        "copyCount": 1,
+        "updatedAt": "2026-11-17T09:41:00Z",
+        "copies": [
+          {
+            "id": -3,
+            "editionId": -3,
+            "location": "床头书架",
+            "status": "unread",
+            "acquiredOn": "2026-11-01",
+            "notes": "",
+            "createdAt": "2026-11-17T09:41:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "copy": {
+        "id": -4,
+        "editionId": -4,
+        "location": "书房 · 第二层",
+        "status": "unread",
+        "acquiredOn": "2026-11-01",
+        "notes": "",
+        "createdAt": "2026-11-16T09:41:00Z"
+      },
+      "edition": {
+        "id": -4,
+        "isbn": "9787542689535",
+        "title": "无意识日记",
+        "author": "朱塞佩·托纳多雷",
+        "publisher": "上海三联书店",
+        "publishedYear": null,
+        "coverUrl": "https://img3.doubanio.com/view/subject/l/public/s35219457.jpg",
+        "coverSourceUrl": "https://img3.doubanio.com/view/subject/l/public/s35219457.jpg",
+        "tags": [
+          {
+            "id": -4,
+            "name": "随笔"
+          }
+        ],
+        "copyCount": 1,
+        "updatedAt": "2026-11-16T09:41:00Z",
+        "copies": [
+          {
+            "id": -4,
+            "editionId": -4,
+            "location": "书房 · 第二层",
+            "status": "unread",
+            "acquiredOn": "2026-11-01",
+            "notes": "",
+            "createdAt": "2026-11-16T09:41:00Z"
+          }
+        ]
+      }
+    }
+  ],
+  "operations": [],
+  "nextLocalID": -5,
+  "identifiers": {},
+  "remoteIDs": {},
+  "bookRevisions": {},
+  "copyRevisions": {},
+  "transferred": []
+}

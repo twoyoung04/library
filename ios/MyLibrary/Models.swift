@@ -51,7 +51,7 @@ struct BookPage: Codable {
 }
 
 struct BookResponse: Codable { let book: BookInfo }
-struct LoginResponse: Codable { let token: String; let expiresAt: String; let username: String }
+struct LoginResponse: Codable { let token: String; let expiresAt: String; let username: String; let copyCount: Int? }
 struct FiltersResponse: Codable { let tags: [TagInfo]; let locations: [String] }
 struct LookupResponse: Codable {
     let existing: Bool
@@ -78,6 +78,9 @@ struct CopyResponse: Codable { let copy: CopyInfo }
 struct EmptyResponse: Codable { let ok: Bool }
 
 struct BookDraft: Codable {
+    static let tagSeparator = "、"
+    static let tagSeparators = CharacterSet(charactersIn: ",，、\n")
+
     var requestId = UUID().uuidString
     var isbn = ""
     var title = ""
@@ -91,6 +94,15 @@ struct BookDraft: Codable {
     var acquiredOn: String?
     var notes = ""
 
+    var tagNames: [String] { Self.tagNames(in: tags) }
+
+    static func tagNames(in text: String) -> [String] {
+        var seen = Set<String>()
+        return text.components(separatedBy: tagSeparators)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     init() {}
     init(isbn: String) { self.isbn = isbn }
     init(book: BookInfo, copy: CopyInfo? = nil) {
@@ -100,7 +112,7 @@ struct BookDraft: Codable {
         publisher = book.publisher
         publishedYear = book.publishedYear
         coverUrl = book.coverSourceUrl
-        tags = book.tags.map(\.name).joined(separator: "、")
+        tags = book.tags.map(\.name).joined(separator: Self.tagSeparator)
         location = copy?.location ?? ""
         status = copy?.status ?? "unread"
         acquiredOn = copy?.acquiredOn

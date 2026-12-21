@@ -1,0 +1,50 @@
+{
+  "master": "assets/branding/shuyu-logo-approved.png",
+  "master_sha256": "96aeb15c8b8e1b6ac25890ae4bce814d36534b2f0e6d8505fa232cb5b469534b",
+  "approved_on": "2026-11-20",
+  "mobile_icon": "assets/branding/shuyu-app-icon-full-bleed.png",
+  "mobile_icon_sha256": "5785f061d68848d8bf080f021cba489485d33b2283814cc1fb7c50ffdf05cb98",
+  "mobile_icon_updated_on": "2026-11-23",
+  "exports": {
+    "ios/MyLibrary/Assets.xcassets/AppIcon.appiconset/AppIcon.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "source": "assets/branding/shuyu-app-icon-full-bleed.png",
+      "sha256": "21eee001892ae5d7f28908592db59da6fb84b8ec0f41afb663335cf0c58787d6"
+    },
+    "ios/release/app-icon-1024.png": {
+      "size": [
+        1024,
+        1024
+      ],
+      "source": "assets/branding/shuyu-app-icon-full-bleed.png",
+      "sha256": "21eee001892ae5d7f28908592db59da6fb84b8ec0f41afb663335cf0c58787d6"
+    },
+    "catalog/static/catalog/logo.png": {
+      "size": [
+        256,
+        256
+      ],
+      "source": "assets/branding/shuyu-logo-approved.png",
+      "sha256": "fce54c3c9962a5dbaf03fd2ed811b35d16d490219dc11535b3d0744ef6d58c0b"
+    },
+    "catalog/static/catalog/apple-touch-icon.png": {
+      "size": [
+        180,
+        180
+      ],
+      "source": "assets/branding/shuyu-logo-approved.png",
+      "sha256": "c6a703acdcb73fd86c98f0712d95f10cdd9fb64916764d65153a021b571f162a"
+    },
+    "catalog/static/catalog/favicon.png": {
+      "size": [
+        64,
+        64
+      ],
+      "source": "assets/branding/shuyu-logo-approved.png",
+      "sha256": "400b9f9d71765b5b052502ad45961136e6a713d3a8575e30e096fb2c67898bfa"
+    }
+  }
+}

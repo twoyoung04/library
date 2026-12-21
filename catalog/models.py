@@ -163,6 +163,8 @@ class LoginIdentity(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
     provider = models.CharField(max_length=12, choices=Provider.choices)
     subject = models.CharField(max_length=254)
+    # Only for verified email identities. Never reuse the web account password.
+    password_hash = models.CharField(max_length=128, blank=True, default='', db_default='', editable=False)
     encrypted_refresh_token = models.TextField(blank=True)
 
     class Meta:

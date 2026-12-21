@@ -1,7 +1,6 @@
 # 自有服务器部署与迁移
 
-本次只部署网页。iOS 工作保存在 `codex/ios-client`，不要合并该分支。
-以下是待执行流程；配置文件存在不代表服务器已部署或已切换。
+网页、iOS API 与公开支持页面共用以下服务。历史切换过程见下方实际部署记录；新环境按准备流程部署。
 
 ## 准备
 
@@ -187,9 +186,98 @@ Pull Request 构建应用和 Nginx 镜像，并运行 Django 测试与迁移检�
 
 每次发布保存数据库备份、执行所需迁移并检查登录页和扫码资源。发布串行执行。无数据库迁移的发布在检查失败时恢复上一版镜像和配置。执行迁移后如检查失败，结合备份和迁移记录决定回退方式。服务器 `.deployed-revision` 保存最后一次成功发布的提交。
 
+### iOS 邮箱密码上线步骤
+
+以下为待执行步骤。现有历史发布记录不代表此版本已部署。
+
+1. 备份数据库并验证可恢复，保留旧镜像和配置。在隔离环境用候选版本检查 `python manage.py migrate --plan`。确认账号表迁移 `0013` 已包含，再执行 `python manage.py migrate --noinput` 应用 `0014_loginidentity_password_hash`。新增字段默认为空，无需复制 Django 密码、填充默认密码、合并用户或移动藏书。
+2. 确认 HTTPS 入口覆盖客户端传入的 `X-Real-IP`，禁止绕过代理直接访问应用，关闭调试及请求正文日志。沿用现有 Django 密钥、SES 通用验证码模板和 Apple 配置，无需新服务或新密钥。避免混跑旧认证进程，完成迁移后统一切换 API 与帮助、隐私页面。
+3. 检查 `GET /api/mobile/account/capabilities/` 中的 `email_password`、`email`、`apple`。在测试环境验证注册、旧账号设置密码、错误限流、重置后旧会话失效、解绑、Apple 与书库同步，再发布 iOS。旧版 App 仍可用已绑定邮箱验证码或 Apple 登录，首次邮箱注册需升级。旧用户名仅保留服务端兼容接口和网页登录。没有有效 App 会话或已绑定身份的旧用户须经人工核验恢复原账号访问，切勿按 Django 邮箱字段自动关联。
+4. 回退优先保留列和数据。旧服务不支持密码登录，且可能直接替换绑定邮箱，回退时需暂时阻止更换绑定并检查身份对应关系。不要直接回滚到 `0013`，该操作会删除新密码哈希。
+
+移动端接口均位于 `/api/mobile/account/`，以下请求使用 POST JSON。成功认证沿用现有会话响应。重新验证时传 `expected_username`，服务端核对书库归属。客户端只将会话令牌存入钥匙串。
+
+| 路径 | 请求与行为 |
+| --- | --- |
+| `email/send/` | `email` 和 `purpose`。默认 `login` 沿用已有登录或绑定流程，`register` 与 `reset` 各自独立。所有用途共享发信频率和最新一条验证码，每邮箱间隔 60 秒，每小时每邮箱 8 次、每 IP 30 次。6 位随机验证码仅存 HMAC，10 分钟有效，最多尝试 5 次，验证成功即失效。 |
+| `email/register/` | `email`、`code`、`password`。仅创建新邮箱身份，已绑定邮箱不能重复注册。 |
+| `email/login/` | `email`、`code`。只登录已绑定账号。 |
+| `email/password/` | `email`、`password`。每小时每邮箱 10 次、每 IP 60 次，包含成功尝试。错误统一返回 401，超限 429。验证码登录使用独立限额。 |
+| `email/reset/` | `email`、`code`、`password`。首次设置与重置共用，仅对发码时对应的邮箱身份生效。原子更新密码、撤销该用户全部移动令牌并签发新会话。 |
+
+`GET identities/` 新增 `has_email_password`，原 `has_password` 仍指网页密码。独立邮箱密码用 Django 默认哈希器和项目密码校验器，8 至 128 个字符，保留首尾空格，拒绝纯空白、纯数字、常见密码和与邮箱过于相似的密码。邮箱解绑同时移除其密码，Apple 身份和网页密码不受影响。
+
 ### iOS 邮箱和 Apple 登录
 
-- 邮箱验证码使用 SMTP。填入 `LIBRARY_SMTP_*` 和 `LIBRARY_EMAIL_FROM` 后再启用 `MOBILE_EMAIL_ENABLED=1`。587 使用 STARTTLS，465 需要设置 `LIBRARY_SMTP_SSL=1`。验证生产域名发信与常用邮箱的送达。若计划向 Apple 隐藏邮箱发信，先在 Apple Developer 注册发信域名并配置 SPF、DKIM。
+- 邮箱验证码使用腾讯云 SES 的 `SendEmail` API 和审核通过的模板，接入方式见下节。`MOBILE_EMAIL_ENABLED=1` 且密钥、地域、发件地址、正整数模板 ID 完整时，iOS 才显示验证码、邮箱注册及重置入口。原 `LIBRARY_SMTP_*` 不再用于发信。若计划向 Apple 隐藏邮箱发信，先在 Apple Developer 注册实际发信域名并配置 SPF、DKIM。
 - 在 Apple Developer 为 iOS App ID 启用 Sign in with Apple，更新签名描述文件，创建该能力使用的密钥。填写 `LIBRARY_APPLE_CLIENT_ID`（本项目为 `site.wuminglib.mylibrary`）、Team ID、Key ID 和私钥。私钥以单行保存，换行用字面量 `\n` 表示。Apple 刷新令牌使用 Django 密钥加密，轮换密钥时应配置逗号分隔的 `DJANGO_SECRET_KEY_FALLBACKS` 供历史令牌解密。
-- 数据库迁移 `0013` 只新增身份与验证表。旧账号先用原用户名和密码登录，再绑定新方式，书库无需迁移。新版注册方式目前面向 iOS，网页继续使用原登录入口。
-- 在两部设备上验证新账号、旧账号绑定、不提供邮箱的 Apple 登录、登出后恢复、注销和 Apple 撤销。邮件服务和 Apple 配置缺省时，iOS 继续提供旧账号登录。注销删除在线账号、书库和会话。加密备份的保留期与恢复后重放注销需要在公开上线前确定。
+- 数据库迁移 `0013` 只新增身份与验证表。旧账号通过有效会话或已绑定方式登录后可绑定邮箱，书库无需迁移。新版注册方式目前面向 iOS，网页继续使用原登录入口。
+- 2026-11-23 已部署 `DELETE /api/mobile/account/email/unbind/` 与 `apple/unbind/`。请求须包含 `confirm=true` 且使用最近 10 分钟验证的会话；账号必须保留其他绑定方式或可用密码。Apple 解绑先撤销授权，撤销失败时保留绑定。身份信息接口增加 `has_password`，原字段保留。发布前备份已校验，新镜像 89 项测试通过，无数据库迁移，发布记录位于 `/opt/library/deploy/releases/account-ui-20261123/`。
+- 2026-11-23 绑定流程调整已部署：有效登录会话可直接绑定邮箱或申请 Apple 绑定挑战，不再要求 10 分钟内重新验证当前账号。新邮箱验证码、Apple 授权及挑战的会话归属校验继续生效；解绑和注销仍要求近期验证。候选镜像 91 项测试通过，发布前备份已校验，无数据库迁移；发布记录位于 `/opt/library/deploy/releases/direct-binding-20261123/`。使用 7 天前创建的测试会话，通过线上 HTTPS 接口完成邮箱绑定。
+- 在两部设备上验证新账号、旧账号绑定、不提供邮箱的 Apple 登录、登出后恢复、注销和 Apple 撤销。邮件服务缺省时已设置密码的用户仍能用邮箱密码登录。注销删除在线账号、书库和会话。加密备份的保留期与恢复后重放注销需要在公开上线前确定。
+
+### 腾讯云邮件 API 配置（2026-11-23）
+
+代码已从 SMTP 切换为腾讯云官方 SES Python SDK，使用 API 版本 `2020-10-02`、HTTPS 和 TC3 签名，验证码按触发类邮件发送（`TriggerType=1`）。本次代码接入不需要数据库迁移。以下为配置与部署步骤，生产启用情况见下方 2026-11-23 上线记录。
+
+1. 在腾讯云邮件推送控制台选择服务地域，并添加发信域名。推荐独立子域名 `notify.wuminglib.site`，按该域名验证页面的实际值配置 MX、SPF、DKIM、DMARC；现有根域名的飞书邮箱记录保留。腾讯云要求避免使用已有企业邮箱域名，以免 DNS 冲突。
+2. 域名通过验证后，新建发信地址，例如 `account@notify.wuminglib.site`，发件人别名为“书隅”。`LIBRARY_EMAIL_FROM` 必须与腾讯云已认证的实际发件地址一致。
+3. 在同一地域的「邮件配置 → 发信模板」新建模板，名称“书隅账号验证码”，类型“HTML 富文本”，上传 UTF-8 编码的 [email-login-template.html](email-login-template.html)。摘要可填：“用于书隅 App 用户主动发起的注册、登录和绑定邮箱验证，验证码 10 分钟有效，单次使用，无营销内容。”等待审核通过后，记录模板 ID。HTML 使用表格布局、内联样式及手机字号适配，无外部图片、字体或脚本；[纯文本版本](email-login-template.txt) 保留供需要时使用。
+4. 为后端创建有 SES `SendEmail` 权限的专用 CAM 凭据，将 SecretId、SecretKey 只写入服务器 `/opt/library/.env`。项目使用独立 SES 配置，不自动复用 COS 凭据。
+
+服务器配置示例（地域和模板 ID 以控制台实际值为准，所有条件就绪后再启用开关）：
+
+```dotenv
+MOBILE_EMAIL_ENABLED=0
+LIBRARY_TENCENT_SES_SECRET_ID=
+LIBRARY_TENCENT_SES_SECRET_KEY=
+LIBRARY_TENCENT_SES_REGION=ap-guangzhou
+LIBRARY_TENCENT_SES_TEMPLATE_ID=
+LIBRARY_EMAIL_FROM='书隅 <account@notify.wuminglib.site>'
+```
+
+主题由后端固定为“书隅账号验证码”。模板只有一个变量 `{{code}}`，API 参数 `TemplateData` 为 JSON 字符串，例如 `{"code":"000042"}`；验证码始终按字符串传递，保留开头的零。正文的 10 分钟有效期与服务端一致。由纯文本改为 HTML 时，后端 API 调用无需改动；将 `LIBRARY_TENCENT_SES_TEMPLATE_ID` 更新为审核通过的 HTML 模板 ID 即可，不能把占位变量替换为示例验证码后上传。已配置 `LIBRARY_SUPPORT_EMAIL` 时会作为回复地址。
+
+部署时按前文发布流程备份、构建带有新 SDK 依赖的镜像，并更新 Compose 配置；不能仅重启旧镜像。配置齐备后设置 `MOBILE_EMAIL_ENABLED=1`，重新创建 web 并重新加载 Nginx：
+
+```bash
+docker compose up -d --no-deps --no-build --force-recreate web
+docker compose exec -T nginx nginx -t
+docker compose exec -T nginx nginx -s reload
+```
+
+使用真实收件邮箱验证验证码投递、注册、登录及旧账号绑定。API 返回 MessageId 仅表示接受请求，不代表最终送达；在腾讯云控制台的投递记录中核对最终结果。应用日志记录 MessageId、RequestId 或错误码，供排查使用，不记录验证码、密钥或收件地址。模板审核未通过、余额/配额不足和网络失败均向 App 返回通用 503 错误，同时作废本次验证码；接口不自动重试，也不会回退到飞书 SMTP。
+
+官方资料：[SendEmail](https://cloud.tencent.com/document/product/1288/51034)、[发信模板](https://cloud.tencent.com/document/product/1288/55193)、[发信域名配置](https://cloud.tencent.com/document/product/1288/47454)。
+
+### 腾讯云邮件 API 上线记录（2026-11-23）
+
+- 已部署腾讯云 SES API 发信版本，地域 `ap-guangzhou`，发件人为 `书隅 <account@notify.wuminglib.site>`。通过腾讯云 API 确认发信域名已验证、HTML 模板 `71379`（控制台名称“登录注册”）已审核通过，模板保留一个 `{{code}}` 变量。生产能力接口返回 `email=true`、`apple=true`。
+- 在原生产镜像上安装官方 SES SDK 并更新账号发信模块、配置和 Compose，保留现有公开页面、静态资源及其他服务。新镜像内 85 项测试通过，Django 检查及迁移检查通过，无数据库迁移。发布前 PostgreSQL 自定义格式备份已生成并通过 `pg_restore --list` 校验。
+- 向用户此前指定的 `twoyoung04@outlook.com` 发送一封真实 HTML 验证码邮件；生产容器中 9 项检查通过，涵盖真实 API 发送、重发间隔、错误和过期验证码、注册、认证会话、单次使用、退出及会话撤销。测试数据库变更全部回滚，账号及藏书数量保持不变，测试邮件中的验证码已失效。
+- 腾讯云 `GetSendEmailStatus` 返回 `SendStatus=0`、`DeliverStatus=1`，用户确认收到，邮件位于 Outlook 垃圾邮件文件夹，不能据此宣称收件箱投递已通过。进一步通过 `GetEmailIdentity` 核对 MX、SPF、2048 位 DKIM、DMARC 均为验证通过；这只是 DNS 配置检查，不等同于已检查收件方邮件头中的身份验证结果。测试消息 ID 为 `qcloudses-30-1307828558-date-20261123121822-N9qQNvg60YmZ1`。可由收件人将邮件标记为非垃圾邮件并将 `account@notify.wuminglib.site` 加入安全发件人；其他收件人的投递位置仍需单独验证。
+- 服务运行、源代码哈希及容器配置传递检查通过，web 无异常重启或启动错误；登录页、公开政策页和扫码资源正常。生产代码来源为 `ebb10379964bb2830bc3297fbd42fe3f892be42c` 加本次邮件 API 变更快照，未自动推送 Git；后续 main 的 CI 发布前须合入这些后端变更，避免恢复旧 SMTP 代码。
+- 发布包、来源哈希、回滚配置、备份位置及脱敏验证结果保存在服务器 `/opt/library/deploy/releases/tencent-ses-20261123/`。回滚配置包含旧环境凭据，仅限服务器受限目录保存，不提交 Git。
+
+### 邮箱验证码上线记录（2026-11-20）
+
+以下为飞书 SMTP 历史投递失败记录；当前腾讯云 API 的生产状态以上节为准。
+
+- 服务器 `.env` 中的飞书 SMTP 配置已通过 TLS 连接和认证检查，发件地址为 `account@wuminglib.site`，使用 465 端口与 SSL。凭据仅保留在服务器。
+- 本次仅重新创建 web 容器使环境变量生效，并重新加载 Nginx；沿用当前镜像，无需数据库迁移。初次启用后能力接口返回 `email=true`、`apple=true`；后续实际投递失败，已回退邮箱开关，当前为 `email=false`、`apple=true`，SMTP 参数保留。
+- 当前镜像的 5 项账号测试通过；生产容器中在可回滚事务内验证 SMTP 接受发送、发送间隔、错误及过期验证码、新账号注册、认证会话、验证码单次使用、退出及会话失效，共 9 项检查通过。测试产生的数据库变更全部回滚，原账号和藏书数量不变；测试邮件中的验证码已失效。这些检查不代表邮件最终送达。
+- 用户确认 Outlook 未收到邮件后，通过发信账号的只读 IMAP 查询到真实退信：14:18:43，原验证码被飞书出站反垃圾系统以 `912 This mail is rejected by antispam system` 拒绝投递。补充清楚的产品与测试用途、设置域名 Message-ID 后重发一封对比邮件，14:29:58 同样退信，故未将邮件格式改动部署到业务代码。需要发信域名的飞书管理员或客服排查正常验证码邮件误判，投递验证通过后再启用邮箱入口。
+- 发信账号与发件地址一致，SPF 已包含飞书；未查询到 DMARC，DKIM 启用状态未确认。未把这些 DNS 情况直接认定为本次 `912` 拦截原因。飞书 CLI 当前授权身份无此发信邮箱的访问权限，退信通过服务器已配置的发信账号读取。
+- 公网登录页、隐私政策、支持页、使用条款及能力接口正常；启用阶段验证无凭据访问受保护接口返回 401、非法邮箱返回 400。回退后公网能力接口确认 `email=false`、`apple=true`，邮箱发送接口返回 503「邮箱登录暂不可用」，登录页正常。
+- 服务器部署记录及受限权限的旧容器环境回滚配置保存在 `/opt/library/deploy/releases/email-config-20261120-141749/`；其中回滚配置含凭据，不下载、不提交 Git。
+- 两封邮件的主题、时间、Message-ID 与退信诊断已保存到上述目录的 `verification.json`，可供管理员查询收发记录。飞书说明：[常见退信报错](https://www.feishu.cn/hc/zh-CN/articles/654962037455-%E9%82%AE%E7%AE%B1%E5%B8%B8%E8%A7%81%E9%80%80%E4%BF%A1%E6%8A%A5%E9%94%99%E5%92%8C%E8%A7%A3%E5%86%B3%E6%96%B9%E6%B3%95)、[管理员查询邮件收发记录](https://www.feishu.cn/hc/zh-CN/articles/426445859340-%E7%AE%A1%E7%90%86%E5%91%98%E6%9F%A5%E8%AF%A2%E9%82%AE%E4%BB%B6%E6%94%B6%E5%8F%91%E8%AE%B0%E5%BD%95)。
+
+### App Store 公开页面
+
+`/privacy/`、`/support/`、`/terms/` 无需登录。公开运营者和反馈邮箱由服务器 `.env` 中的 `LIBRARY_OPERATOR_NAME`、`LIBRARY_SUPPORT_EMAIL` 配置，Compose 传给 web。修改后重建 web 容器；公开反馈收件邮箱与验证码发信服务分别配置。
+
+2026-11-25 已将生产 `LIBRARY_SUPPORT_EMAIL` 更新为 `qian.li@wuminglib.site`，同样作为腾讯云 SES 邮件的 Reply-To。沿用当前 web 镜像，仅重新创建 web 容器并重载 Nginx；未改验证码发件人 `account@notify.wuminglib.site`。三个公开页面均通过 HTTPS 返回 200，正文和 `mailto:` 链接均为新邮箱；账号能力接口仍为 `email=true`、`apple=true`。旧环境配置仅以 600 权限保存在服务器 `/opt/library/deploy/releases/support-email-20261125/env.before`，用于回退，不下载、不提交 Git。此次没有发送验证邮件，不将配置检查视为新联系邮箱收信验证。
+
+同日按 App 登录入口调整，同步更新帮助与隐私页面：App 仅提供邮箱验证码和 Apple 登录，已有账号可绑定后继续使用，同步说明也改为当前的登录时导入选项与登录后自动同步。以现有线上镜像为基础，只增加这两个模板文件的资源层，候选镜像内 2 项公开页面测试通过后发布并复查 HTTPS 页面。旧镜像保留为 `library-web:before-login-entry-20261125`，模板备份及发布包位于 `/opt/library/deploy/releases/login-entry-20261125/`；未更改网页原有登录、账号 API 或数据库结构。
+
+本次上架材料与待配置项见 [ios/release/README.md](../ios/release/README.md)。源码快照部署会记录 `.deployed-release.json` 的基础提交和 SHA-256；后续 main 的 CI 发布前需合入这些变更，避免公开路由被旧代码覆盖。

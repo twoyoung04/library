@@ -40,8 +40,12 @@ enum TokenStore {
     static func save(_ token: String?) {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service]
-        SecItemDelete(query as CFDictionary)
-        guard let token, let data = token.data(using: .utf8) else { return }
+        guard let token, let data = token.data(using: .utf8) else {
+            SecItemDelete(query as CFDictionary)
+            return
+        }
+        let update: [String: Any] = [kSecValueData as String: data]
+        guard SecItemUpdate(query as CFDictionary, update as CFDictionary) == errSecItemNotFound else { return }
         var attributes = query
         attributes[kSecValueData as String] = data
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
@@ -52,6 +56,7 @@ enum TokenStore {
 struct APIClient {
     var server: String
     var token: String?
+    var session: URLSession = .shared
     private let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -63,15 +68,24 @@ struct APIClient {
         return encoder
     }()
 
-    func call<T: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
-                            body: Encodable? = nil, authorized: Bool = true,
-                            revision: String? = nil) async throws -> T {
+    func endpointURL(_ path: String, query: [URLQueryItem] = []) throws -> URL {
         guard let base = URL(string: server), base.scheme == "https", base.host != nil else {
             throw APIError.invalidServer
         }
-        var components = URLComponents(url: base.appending(path: path), resolvingAgainstBaseURL: false)!
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            throw APIError.invalidServer
+        }
+        let segments = base.path.split(separator: "/") + path.split(separator: "/")
+        components.path = "/" + segments.joined(separator: "/") + (path.hasSuffix("/") ? "/" : "")
         components.queryItems = query.isEmpty ? nil : query
         guard let url = components.url else { throw APIError.invalidServer }
+        return url
+    }
+
+    func call<T: Decodable>(_ path: String, method: String = "GET", query: [URLQueryItem] = [],
+                            body: Encodable? = nil, authorized: Bool = true,
+                            revision: String? = nil) async throws -> T {
+        let url = try endpointURL(path, query: query)
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = 25
@@ -85,7 +99,7 @@ struct APIClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try encoder.encode(AnyEncodable(body))
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw APIError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else {
             let message = (try? decoder.decode(ServerError.self, from: data).error) ?? "请求失败（\(response.statusCode)）。"
@@ -108,7 +122,6 @@ private struct AnyEncodable: Encodable {
     func encode(to encoder: Encoder) throws { try encodeBlock(encoder) }
 }
 
-struct Credentials: Encodable { let username: String; let password: String }
 struct BookChanges: Encodable {
     let isbn: String
     let title: String

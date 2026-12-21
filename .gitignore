@@ -16,3 +16,7 @@ __pycache__/
 deploy/backups/
 deploy/data/
 deploy/bibliography-inbox/
+ios/build/
+ios/.release/
+*.xcuserstate
+xcuserdata/
